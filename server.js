@@ -56,15 +56,20 @@ async function initOracle() {
   }
 }
 initOracle();
+
 setInterval(() => {
   try {
     const p = oracledb.getPool();
-    console.log("[POOL]",
+
+    console.log(
+      "[POOL]",
       "open:", p.connectionsOpen,
       "inUse:", p.connectionsInUse,
       "queue:", p.queueSize
     );
-  } catch {}
+  } catch (err) {
+    console.error("[POOL] Error:", err.message);
+  }
 }, 3000);
 
 // Test route
