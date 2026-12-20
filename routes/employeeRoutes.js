@@ -88,6 +88,12 @@ router.post(
           .json({ error: "employeeId, name, email, password are required" });
       }
 
+      if (role === "read_only" && (!applicationName || applicationName === "all")) {
+        return res.status(400).json({
+          error: "At least one application is required for a read-only user",
+        });
+      }
+
       // -------------------------------------------------------
       // 2️⃣ Duplicate check
       // -------------------------------------------------------
@@ -113,7 +119,7 @@ router.post(
       if (creator.role === "manager") {
         managerIdToAssign = creator.id;
       } else if (creator.role === "admin") {
-        if (role !== "employee")
+        if (!["employee", "read_only"].includes(role))
           return res.status(403).json({ error: "Admins can only create employees" });
 
         if (!creator.managerId)
@@ -148,13 +154,6 @@ router.post(
 // 🔥 5️⃣ HANDLE MULTIPLE APPLICATIONS (FIXED)
 // -------------------------------------------------------
 let applicationIds = [];
-
-console.log(
-  "Received applicationName:",
-  applicationName,
-  "Received applicationId:",
-  applicationId
-);
 
 if (applicationName || applicationId) {
   // applicationName contains IDs (comma-separated)
@@ -297,7 +296,7 @@ if (applicationName) {
 // GET Employees
 router.get(
   "/",
-  authMiddleware(["head_lt", "lt", "alt", "admin", "manager", "employee"]),
+  authMiddleware(["head_lt", "lt", "alt", "admin", "manager", "employee", "read_only"]),
   async (req, res) => {
     return safeRoute(req, res, async (conn) => {
       try {
@@ -309,7 +308,7 @@ router.get(
         const { sqlCondition, binds } = buildVisibilityOracle(user, req.query);
 
         // For employees, ensure they see only themselves
-        if (user.role === "employee") {
+        if (user.role === "employee" || user.role === "read_only") {
           const sql = `
             SELECT *
             FROM employees
@@ -877,7 +876,7 @@ if (
 //REPORTING MANAGER LIST 
 router.get(
   "/reporting-managers",
-  authMiddleware(["head_lt", "lt", "alt", "admin", "manager", "employee"]),
+  authMiddleware(["head_lt", "lt", "alt", "admin", "manager", "employee", "read_only"]),
   async (req, res) => {
     try {
       const user = req.user;
@@ -923,7 +922,7 @@ router.get(
 );
 
 // GET /employees/team-leads
-router.get("/team-leads", authMiddleware(["head_lt", "lt", "alt", "admin", "manager"]), async (req, res) => {
+router.get("/team-leads", authMiddleware(["head_lt", "lt", "alt", "admin", "manager", "read_only"]), async (req, res) => {
   return safeRoute(req, res, async (conn) => {
     try {
       let managerId;
@@ -976,7 +975,7 @@ router.post("/skill", authMiddleware(["head_lt", "lt", "alt", "admin", "manager"
   });
 });
 
-router.get("/skill", authMiddleware(["head_lt", "lt", "alt", "admin", "manager", "employee"]), async (req, res) => {
+router.get("/skill", authMiddleware(["head_lt", "lt", "alt", "admin", "manager", "employee", "read_only"]), async (req, res) => {
   return safeRoute(req, res, async (conn) => {
     const result = await conn.execute(
       `SELECT id, skill_name, skill_description, is_active FROM skills ORDER BY skill_name`,
@@ -1072,7 +1071,7 @@ router.get(
 //updated one 
 router.get(
   "/applicationsnewold",
-  authMiddleware(["manager", "admin","alt","lt","head_lt"]), // admin = TL in your system
+  authMiddleware(["manager", "admin","alt","lt","head_lt", "read_only"]), // admin = TL in your system
   async (req, res) => {
     return safeRoute(req, res, async (conn) => {
       // 🔐 Resolve owning manager
@@ -1108,10 +1107,31 @@ router.get(
 
 router.get(
   "/applicationsnew",
-  authMiddleware(["manager", "admin", "alt", "lt", "head_lt", "employee"]),
+  authMiddleware(["manager", "admin", "alt", "lt", "head_lt", "employee", "read_only"]),
   async (req, res) => {
     return safeRoute(req, res, async (conn) => {
       const user = req.user;
+
+      // Read-only users may only see applications explicitly mapped to them.
+      // Do not derive this list from visible employees, because that could
+      // expose applications belonging to another user.
+      if (user.role === "read_only") {
+        const result = await conn.execute(
+          `
+          SELECT DISTINCT a.id, a.name
+          FROM applications a
+          JOIN employee_applications ea
+            ON ea.application_id = a.id
+          WHERE ea.employee_id = :readOnlyUserId
+          ORDER BY a.name
+          `,
+          { readOnlyUserId: Number(user.id) },
+          { outFormat: oracledb.OUT_FORMAT_OBJECT }
+        );
+
+        return res.json(result.rows || []);
+      }
+
       const { sqlCondition, binds } = buildVisibilityOracle(user, req.query);
 
       let where = "";
@@ -1163,7 +1183,6 @@ router.get(
       const result = await conn.execute(query, finalBinds, {
         outFormat: oracledb.OUT_FORMAT_OBJECT,
       });
-
       res.json(result.rows || []);
     });
   }

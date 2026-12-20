@@ -72,7 +72,7 @@ async function executeQuery(query, binds = {}, options = {}) {
 }
 
 // 🔹 Get all mappings
-router.get("/", authMiddleware(["admin", "manager","employee"]), async (req, res) => {
+router.get("/", authMiddleware(["admin", "manager","employee","read_only"]), async (req, res) => {
   try {
     const result = await executeQuery(
       "SELECT TYPE, VALUES_JSON FROM EFFORT_MAPPING",

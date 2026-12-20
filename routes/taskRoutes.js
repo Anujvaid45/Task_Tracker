@@ -447,7 +447,7 @@ router.post(
 // GET --> fetch all logs of the employee for a task component
 router.get(
   "/components/:id/logs",
-  authMiddleware(["employee", "admin", "manager","lt","alt","head_lt"]),async (req, res) => {
+  authMiddleware(["employee", "admin", "manager","lt","alt","head_lt","read_only"]),async (req, res) => {
       return safeRoute(req, res, async (connection) => {
 
       const componentId = req.params.id;
@@ -796,7 +796,7 @@ router.delete(
 // ==========================
 router.get(
   "/",
-  authMiddleware(["admin", "manager", "lt","alt", "head_lt"]),async (req, res) => {
+  authMiddleware(["admin", "manager", "lt","alt", "head_lt", "read_only"]),async (req, res) => {
     return safeRoute(req, res, async (connection) => {
 
 
@@ -1117,7 +1117,7 @@ const compQuery = `
 // GET tasks by employee
 router.get(
   "/employee/:id",
-  authMiddleware(["employee", "admin", "manager","alt", "lt", "head_lt"]),async (req, res) => {
+  authMiddleware(["employee", "admin", "manager","alt", "lt", "head_lt", "read_only"]),async (req, res) => {
     return safeRoute(req, res, async (connection) => {
 
       const completedStatuses = ["Completed", "Live", "Preprod_Signoff"];
@@ -2144,7 +2144,7 @@ router.delete(
 // Dashboard statistics
 router.get(
   "/stats/overview",
-  authMiddleware(["employee", "manager", "admin","alt", "lt", "head_lt"]),async (req, res) => {
+  authMiddleware(["employee", "manager", "admin","alt", "lt", "head_lt", "read_only"]),async (req, res) => {
       return safeRoute(req, res, async (connection) => {
 
       const user = req.user;
@@ -2247,7 +2247,7 @@ router.get(
 // Monthly worklog for an employee
 router.get(
   "/employee/:id/worklog",
-  authMiddleware(["employee", "manager", "admin","alt", "lt", "head_lt"]),async (req, res) => {
+  authMiddleware(["employee", "manager", "admin","alt", "lt", "head_lt", "read_only"]),async (req, res) => {
       return safeRoute(req, res, async (connection) => {
 
       const { month } = req.query;
@@ -2378,7 +2378,7 @@ LEFT JOIN LIVE_ISSUES li
 // Daily worklog for an employee
 router.get(
   "/employee/:id/worklog/:date",
-  authMiddleware(["employee", "manager", "admin", "alt", "lt", "head_lt"]),
+  authMiddleware(["employee", "manager", "admin", "alt", "lt", "head_lt", "read_only"]),
   async (req, res) => {
     return safeRoute(req, res, async (connection) => {
 
@@ -2527,7 +2527,7 @@ router.get(
 // Team Worklog (Manager/Admin)
 router.get(
   "/team/worklog",
-  authMiddleware(["manager", "admin", "alt", "lt", "head_lt"]),
+  authMiddleware(["manager", "admin", "alt", "lt", "head_lt", "read_only"]),
   async (req, res) => {
     return safeRoute(req, res, async (connection) => {
 
@@ -2628,7 +2628,7 @@ router.get(
 // Self Task Progress (Employee)
 router.get(
   "/tasks-progress/self",
-  authMiddleware(["employee", "manager", "admin","alt", "lt", "head_lt"]),async (req, res) => {
+  authMiddleware(["employee", "manager", "admin","alt", "lt", "head_lt", "read_only"]),async (req, res) => {
       return safeRoute(req, res, async (connection) => {
 
       const { month, year } = req.query;

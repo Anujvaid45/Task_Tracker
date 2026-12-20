@@ -46,7 +46,7 @@ router.get("/attendance", authMiddleware(["admin", "manager"]), async (req, res)
 // ------------------ TASKS PROGRESS ------------------
 router.get(
   "/tasks-progress",
-  authMiddleware(["admin", "manager", "alt", "lt", "head_lt"]),
+  authMiddleware(["admin", "manager", "alt", "lt", "head_lt", "read_only"]),
   async (req, res) => {
     return safeRoute(req, res, async (connection) => {
       const { month, year } = req.query;
@@ -109,9 +109,9 @@ router.get(
           endDate,
           ...visibilityBinds,
         },
-        { outFormat: oracledb.OUT_FORMAT_OBJECT }
+        { outFormat: oracledb.OUT_FORMAT_OBJECT },
+        
       );
-
       // -------------------------------------------------------
       // TRANSFORM RESULTS
       // -------------------------------------------------------
@@ -166,7 +166,7 @@ router.get(
 // --------------------LIVE ISSUES SUMMARY--------------------
 router.get(
   "/live-issues-progress",
-  authMiddleware(["admin", "manager", "alt", "lt", "head_lt"]),
+  authMiddleware(["admin", "manager", "alt", "lt", "head_lt", "read_only"]),
   async (req, res) => {
     return safeRoute(req, res, async (connection) => {
       const { month, year } = req.query;
@@ -293,7 +293,7 @@ router.get(
 // ------------------ WORKLOAD SUMMARY ROUTE ------------------
 router.get(
   "/workload",
-  authMiddleware(["admin", "manager", "alt", "lt", "head_lt"]),
+  authMiddleware(["admin", "manager", "alt", "lt", "head_lt", "read_only"]),
   async (req, res) => {
     return safeRoute(req, res, async (connection) => {
       const { month, year } = req.query;
@@ -655,7 +655,7 @@ res.json(
 // ------------------ MODULE SUMMARY ROUTE ------------------
 router.get(
   "/module-summary",
-  authMiddleware(["admin", "manager", "alt", "lt", "head_lt"]),
+  authMiddleware(["admin", "manager", "alt", "lt", "head_lt", "read_only"]),
   async (req, res) => {
     return safeRoute(req, res, async (connection) => {
 
@@ -664,6 +664,20 @@ router.get(
       // 🔹 Centralized role + application filter
       const { sqlCondition, binds } = buildVisibilityOracle(req.user, req.query);
       binds.today = today;
+
+      const readOnlyApplicationFilter = req.user.role === "read_only"
+        ? `
+          AND m.application_id IN (
+            SELECT application_id
+            FROM employee_applications
+            WHERE employee_id = :readOnlyUserId
+          )
+        `
+        : "";
+
+      if (req.user.role === "read_only") {
+        binds.readOnlyUserId = Number(req.user.id);
+      }
 
       // ------------------------------------------------------------
       // STEP 1️⃣ - Core Query (DATE-INDEPENDENT)
@@ -717,6 +731,7 @@ router.get(
 
         WHERE t.e_id IS NOT NULL
         ${sqlCondition}
+        ${readOnlyApplicationFilter}
 
         GROUP BY m.id, m.name
         ORDER BY m.name
@@ -741,7 +756,7 @@ router.get(
 // ---------------------- Project Summary ----------------------
 router.get(
   "/project-summary",
-  authMiddleware(["admin", "manager", "alt", "lt", "head_lt"]),
+  authMiddleware(["admin", "manager", "alt", "lt", "head_lt", "read_only"]),
   async (req, res) => {
     return safeRoute(req, res, async (connection) => {
 
@@ -756,7 +771,16 @@ router.get(
          1️⃣ Manager-Owned Visibility
       --------------------------------------------------------- */
 
-      if (user.role === "admin") {
+      if (user.role === "read_only") {
+        where = `
+          WHERE m.application_id IN (
+            SELECT application_id
+            FROM employee_applications
+            WHERE employee_id = :readOnlyUserId
+          )
+        `;
+        finalBinds = { readOnlyUserId: Number(user.id) };
+      } else if (user.role === "admin") {
         where = `
           WHERE m.manager_id = (
             SELECT manager_id
@@ -994,7 +1018,7 @@ if (nonLive === "true") {
 //project stage summary
 router.get(
   "/project-stage-summary",
-  authMiddleware(["admin", "manager", "alt", "lt", "head_lt"]),
+  authMiddleware(["admin", "manager", "alt", "lt", "head_lt", "read_only"]),
   async (req, res) => {
     return safeRoute(req, res, async (connection) => {
       const { tlId, applicationName } = req.query;
@@ -1125,7 +1149,7 @@ router.get(
 // ---------------------- Employee Distribution ----------------------
 router.get(
   "/employee-distribution",
-  authMiddleware(["admin", "manager","alt", "lt", "head_lt"]),
+  authMiddleware(["admin", "manager","alt", "lt", "head_lt", "read_only"]),
   async (req, res) => {
     return safeRoute(req, res, async (connection) => {
       const { month, year } = req.query;
@@ -1219,7 +1243,7 @@ return `${day}-${month}-${year}`;
 }
 
 // ---------------------- Overdue Tasks ----------------------
-router.get("/overdue", authMiddleware(["admin", "manager","alt", "lt", "head_lt"]), async (req, res) => {
+router.get("/overdue", authMiddleware(["admin", "manager","alt", "lt", "head_lt", "read_only"]), async (req, res) => {
   return safeRoute(req, res, async (connection) => {
     const { month, year } = req.query;
 
@@ -1287,7 +1311,7 @@ router.get("/overdue", authMiddleware(["admin", "manager","alt", "lt", "head_lt"
 // ---------------------- Delayed Tasks ----------------------
 router.get(
   "/delayed",
-  authMiddleware(["admin", "manager", "alt", "lt", "head_lt"]),
+  authMiddleware(["admin", "manager", "alt", "lt", "head_lt", "read_only"]),
   async (req, res) => {
     return safeRoute(req, res, async (connection) => {
       const { month, year } = req.query;
@@ -1362,7 +1386,7 @@ const round2 = (value) =>
 // ---------------------- Tasks Progress Weekly ----------------------
 router.get(
   "/tasks-progress-weekly",
-  authMiddleware(["admin", "manager", "lt", "alt", "head_lt"]),
+  authMiddleware(["admin", "manager", "lt", "alt", "head_lt", "read_only"]),
   async (req, res) => {
     return safeRoute(req, res, async (connection) => {
 
@@ -1524,7 +1548,6 @@ router.get(
             oracledb.OUT_FORMAT_OBJECT,
         }
       );
-
       const tasks = taskResult.rows || [];
 
       if (!tasks.length) {

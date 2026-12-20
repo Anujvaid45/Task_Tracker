@@ -33,6 +33,12 @@ router.post("/register", async (req, res) => {
       return res.status(400).json({ error: "Missing required fields" });
     }
 
+    if (role === "read_only" && (!applicationName || applicationName === "all")) {
+      return res.status(400).json({
+        error: "At least one application is required for a read-only user",
+      });
+    }
+
     connection = await oracledb.getConnection();
 
     // 🛑 3️⃣ Duplicate check

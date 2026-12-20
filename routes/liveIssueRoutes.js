@@ -342,13 +342,14 @@ const moduleName = moduleRes.rows[0][0];
 //route to get all live issues
 router.get(
   "/",
-  authMiddleware(["admin", "manager", "lt", "alt", "head_lt"]),
+  authMiddleware(["admin", "manager", "lt", "alt", "head_lt","read_only"]),
   async (req, res) => {
     return safeRoute(req, res, async (connection) => {
 
       const {
         status,
         priority,
+        category,
         employeeId,
         moduleId,
         applicationName,
@@ -374,6 +375,11 @@ router.get(
       if (priority && priority !== "all") {
         whereClauses.push("li.PRIORITY = :priority");
         binds.priority = priority;
+      }
+
+      if (category && category !== "all") {
+        whereClauses.push("li.CATEGORY = :category");
+        binds.category = category;
       }
 
       if (employeeId) {
@@ -415,15 +421,15 @@ if (month && year) {
 
   OR
 
-  -- 🟣 Issues with worklogs (any time) & not completed
+  -- 🟣 Issues worked on during the selected month, regardless of status
   (
-    li.STATUS IN ('Open', 'WIP', 'Pending')
-    AND EXISTS (
+    EXISTS (
       SELECT 1
       FROM COMPONENT_WORKLOGS wl
       JOIN LIVE_ISSUE_COMPONENTS lic
         ON wl.TASK_COMPONENT_ID = lic.LIVE_ISSUE_COMPONENT_ID
       WHERE lic.LIVE_ISSUE_ID = li.ID
+        AND wl.LOG_DATE BETWEEN :startDate AND :endDate
     )
   )
 
@@ -431,8 +437,8 @@ if (month && year) {
 
   -- 🟠 Completed issues closed this month
   (
-    li.STATUS = 'Completed'
-    AND li.CLOSED_AT BETWEEN :startDate AND :endDate
+    li.STATUS IN ('Completed', 'Closed')
+    AND li.COMPLETED_AT BETWEEN :startDate AND :endDate
   )
 )
 `);
@@ -459,6 +465,8 @@ if (sqlCondition) whereClauses.push(sqlCondition.replace(/^ AND /, "")); const w
         SELECT
           li.*,
           p.NAME as PROJECT_NAME,
+          a.ID AS APPLICATION_ID,
+          m.ID AS MODULE_ID,
           e.NAME AS EMPLOYEE_NAME,
           e.DESIGNATION AS EMPLOYEE_DESIGNATION,
           e.EMAIL AS EMPLOYEE_EMAIL
@@ -466,6 +474,8 @@ if (sqlCondition) whereClauses.push(sqlCondition.replace(/^ AND /, "")); const w
         LEFT JOIN EMPLOYEES e
           ON li.ASSIGNED_EMPLOYEE_ID = e.ID
         LEFT JOIN PROJECTS p ON li.PROJECT_ID = p.ID
+        LEFT JOIN APPLICATIONS a ON UPPER(a.NAME) = UPPER(li.APPLICATION_NAME)
+        LEFT JOIN MODULES m ON UPPER(m.NAME) = UPPER(li.MODULE_NAME)
         ${whereSQL}
         ${orderBy}
       `;
@@ -485,14 +495,21 @@ if (sqlCondition) whereClauses.push(sqlCondition.replace(/^ AND /, "")); const w
         liveIssueId: row.ID,
         dateReported:row.DATE_REPORTED,
         applicationName: row.APPLICATION_NAME,
+        applicationId: row.APPLICATION_ID,
         moduleName: row.MODULE_NAME,
         projectName: row.PROJECT_NAME,
+        projectId: row.PROJECT_ID,
+        moduleId: row.MODULE_ID,
         subModuleName: row.SUB_MODULE,
         shortDescription: row.SHORT_DESCRIPTION,
         issueDetails: row.ISSUE_DETAILS,
         category: row.CATEGORY,
         priority: row.PRIORITY,
         status: row.STATUS,
+        issueStage: row.ISSUE_STAGE,
+        completedAt: row.COMPLETED_AT,
+        fixedAt: row.FIX_DATE || row.COMPLETED_AT,
+        fixDate: row.FIX_DATE || row.COMPLETED_AT,
         reportedBy: row.REPORTED_BY,
         reportingGroup: row.REPORTING_GROUP,
         uatEtaDate: row.UAT_ETA_DATE,
@@ -634,12 +651,12 @@ if (sqlCondition) whereClauses.push(sqlCondition.replace(/^ AND /, "")); const w
 //route to get a live issue by id
 router.get(
   "/employee/:id",
-  authMiddleware(["employee", "admin", "manager", "alt", "lt", "head_lt"]),
+  authMiddleware(["employee", "admin", "manager", "alt", "lt", "head_lt","read_only"]),
   async (req, res) => {
     return safeRoute(req, res, async (connection) => {
 
       const completedStatuses = ["Completed", "Live", "Preprod_Signoff"];
-      const { status, month, year, sortBy } = req.query;
+      const { status, category, month, year, sortBy } = req.query;
       const empId = Number(req.params.id);
       const user = req.user;
 
@@ -674,6 +691,11 @@ router.get(
         statusGroups[status].forEach((s, i) => (binds[`s${i}`] = s));
       }
 
+      if (category && category !== "all") {
+        whereClauses.push("li.CATEGORY = :category");
+        binds.category = category;
+      }
+
             // -------------------------------------------------------------------------
 // STEP 4 — Month/year filter (CORRECTED)
 // -------------------------------------------------------------------------
@@ -692,7 +714,7 @@ if (month && year) {
 
       OR
 
-      -- 🟣 Issues worked on this month
+      -- 🟣 Issues worked on this month, regardless of status
       li.ID IN (
         SELECT DISTINCT lic.LIVE_ISSUE_ID
         FROM COMPONENT_WORKLOGS wl
@@ -703,10 +725,10 @@ if (month && year) {
 
       OR
 
-      -- 🟠 Completed issues closed this month
+      -- 🟠 Completed issues completed this month
       (
-        li.STATUS = 'Completed'
-        AND li.CLOSED_AT BETWEEN :startDate AND :endDate
+        li.STATUS IN ('Completed', 'Closed')
+        AND li.COMPLETED_AT BETWEEN :startDate AND :endDate
       )
     )
   `);
@@ -737,12 +759,16 @@ if (month && year) {
           li.*,
           e.NAME AS EMPLOYEE_NAME,
           p.NAME AS PROJECT_NAME,
+          a.ID AS APPLICATION_ID,
+          m.ID AS MODULE_ID,
           e.DESIGNATION AS EMPLOYEE_DESIGNATION,
           e.EMAIL AS EMPLOYEE_EMAIL
         FROM LIVE_ISSUES li
         LEFT JOIN EMPLOYEES e
           ON li.ASSIGNED_EMPLOYEE_ID = e.ID
         LEFT JOIN PROJECTS p ON li.PROJECT_ID = p.ID
+        LEFT JOIN APPLICATIONS a ON UPPER(a.NAME) = UPPER(li.APPLICATION_NAME)
+        LEFT JOIN MODULES m ON UPPER(m.NAME) = UPPER(li.MODULE_NAME)
         ${whereSQL}
         ${orderBy}
       `;
@@ -762,14 +788,21 @@ if (month && year) {
         liveIssueId: row.ID,
         dateReported:row.DATE_REPORTED,
         applicationName: row.APPLICATION_NAME,
+        applicationId: row.APPLICATION_ID,
         moduleName: row.MODULE_NAME,
         projectName: row.PROJECT_NAME,
+        projectId: row.PROJECT_ID,
+        moduleId: row.MODULE_ID,
         subModule: row.SUB_MODULE,
         shortDescription: row.SHORT_DESCRIPTION,
         issueDetails: row.ISSUE_DETAILS,
         category: row.CATEGORY,
         priority: row.PRIORITY,
         status: row.STATUS,
+        issueStage: row.ISSUE_STAGE,
+        completedAt: row.COMPLETED_AT,
+        fixedAt: row.FIX_DATE || row.COMPLETED_AT,
+        fixDate: row.FIX_DATE || row.COMPLETED_AT,
         remarks: row.REMARKS,
         workloadHours: row.WORKLOAD_HOURS,
         workloadHoursHHMM: formatHoursToHHMM(row.WORKLOAD_HOURS),
@@ -910,7 +943,7 @@ if (month && year) {
 
 router.get(
   "/employeeSummary/:empId",
-  authMiddleware(["admin", "manager", "alt", "lt", "head_lt"]),
+  authMiddleware(["admin", "manager", "alt", "lt", "head_lt","read_only"]),
   async (req, res) => {
     return safeRoute(req, res, async (conn) => {
       const { empId } = req.params;
@@ -961,7 +994,7 @@ SELECT
   li.module_name,
   li.status,
   li.uat_eta_date,
-  li.fix_date,
+  NVL(li.fix_date, li.completed_at) AS fix_date,
   li.closed_at,
   li.completed_at,
   NVL(li.workload_hours, 0) AS workload_hours
@@ -1003,6 +1036,9 @@ ORDER BY
           uatEtaDate: r.UAT_ETA_DATE
             ? formatDateForDisplay(r.UAT_ETA_DATE)
             : null,
+          fixedAt: r.FIX_DATE
+            ? formatDateForDisplay(r.FIX_DATE)
+            : null,
           fixDate: r.FIX_DATE
             ? formatDateForDisplay(r.FIX_DATE)
             : null,
@@ -1027,6 +1063,10 @@ router.patch(
     return safeRoute(req, res, async (connection) => {
       const user = req.user;
       const taskId = Number(req.params.id);
+
+      if (!Number.isInteger(taskId) || taskId <= 0) {
+        return res.status(400).json({ error: "Invalid live issue ID." });
+      }
 
       // -------------------------------------------------------------------------
       // STEP 1️⃣ — Fetch existing task and validate existence
@@ -1053,8 +1093,10 @@ router.patch(
       );
 
       const emp = empResult.rows[0];
-      const isManagerOfTask = emp?.MANAGER_ID === user.id;
-      const isTaskOwner = task.ASSIGNED_EMPLOYEE_ID === user.id;
+      const isManagerOfTask =
+        Number(emp?.MANAGER_ID) === Number(user.id);
+      const isTaskOwner =
+        Number(task.ASSIGNED_EMPLOYEE_ID) === Number(user.id);
 
       if (user.role === "employee" && !isTaskOwner) {
         return res.status(403).json({ error: "Access denied" });
@@ -1064,7 +1106,10 @@ router.patch(
         return res.status(403).json({ error: "Access denied" });
       }
 
-      if (user.role === "admin" && emp?.MANAGER_ID !== user.managerId) {
+      if (
+        user.role === "admin" &&
+        Number(emp?.MANAGER_ID) !== Number(user.managerId)
+      ) {
         return res.status(403).json({ error: "Access denied" });
       }
 
@@ -1073,15 +1118,32 @@ router.patch(
       // -------------------------------------------------------------------------
       let updateData = { ...req.body };
 
-      const moduleRes = await connection.execute(
-  `SELECT name FROM modules WHERE id = :id`,
-  { id: Number(updateData.moduleId) }
-);
-const resolvedModuleName = moduleRes.rows[0][0];
+      // PATCH is partial. Do not erase existing relationships when an edit
+      // form omits an unchanged application, module, or project value.
+      for (const key of ["applicationName", "moduleName", "moduleId", "projectId"]) {
+        if (updateData[key] === "" || updateData[key] === null || updateData[key] === undefined) {
+          delete updateData[key];
+        }
+      }
+
+      // Closing an issue through the general PATCH endpoint must also persist
+      // the completion timestamp used to freeze its vintage.
+      if (["Completed", "Closed"].includes(updateData.status)) {
+        updateData.completedAt = updateData.completedAt || new Date();
+        if (!Object.prototype.hasOwnProperty.call(req.body, "fixDate")) {
+          updateData.fixDate = updateData.completedAt;
+        }
+      } else if (
+        updateData.status &&
+        !["Completed", "Closed"].includes(updateData.status) &&
+        !Object.prototype.hasOwnProperty.call(req.body, "completedAt")
+      ) {
+        updateData.completedAt = null;
+      }
 
 let applicationName = updateData.applicationName;
 let finalApplicationName = applicationName;
-if (Number(applicationName) && applicationName !== "all") {
+if (applicationName !== undefined && applicationName !== null && applicationName !== "" && applicationName !== "all" && Number.isInteger(Number(applicationName))) {
   const appRes = await connection.execute(
     `SELECT name FROM applications WHERE id = :id`,
     { id: Number(applicationName) },
@@ -1093,8 +1155,22 @@ if (Number(applicationName) && applicationName !== "all") {
   }
 }
 
-if (updateData.moduleId) {
-  updateData.moduleName = resolvedModuleName;
+if (updateData.moduleId !== undefined && updateData.moduleId !== null && updateData.moduleId !== "") {
+  const moduleId = Number(updateData.moduleId);
+  if (!Number.isInteger(moduleId) || moduleId <= 0) {
+    return res.status(400).json({ error: "Invalid module ID." });
+  }
+
+  const moduleRes = await connection.execute(
+    `SELECT name FROM modules WHERE id = :id`,
+    { id: moduleId }
+  );
+
+  if (!moduleRes.rows.length) {
+    return res.status(400).json({ error: "Module not found." });
+  }
+
+  updateData.moduleName = moduleRes.rows[0][0];
 }
 
 if(updateData.applicationName) {
@@ -1208,6 +1284,9 @@ if(updateData.applicationName) {
   category: "CATEGORY",
   priority: "PRIORITY",
   status: "STATUS",
+  completedAt: "COMPLETED_AT",
+  fixDate: "FIX_DATE",
+  issueStage: "ISSUE_STAGE",
   remarks: "REMARKS",
   assignedEmployeeId: "ASSIGNED_EMPLOYEE_ID",
   uatEtaDate: "UAT_ETA_DATE",
@@ -1222,12 +1301,32 @@ if(updateData.applicationName) {
       const setClauses = [];
 const binds = { taskId };
 
+// The assigned employee or an authorized member of that employee's hierarchy
+// may change the issue stage. The role checks above remain the authority for
+// employee/manager access; these higher roles already have route-level access.
+const canUpdateIssueStage =
+  isTaskOwner ||
+  isManagerOfTask ||
+  ["admin", "alt", "lt", "head_lt"].includes(user.role);
+
+if (
+  Object.prototype.hasOwnProperty.call(updateData, "issueStage") &&
+  !canUpdateIssueStage
+) {
+  return res.status(403).json({
+    error: "You are not authorized to update this live issue's stage.",
+  });
+}
+
 // normalize dates
 if (updateData.dueDate) {
   updateData.dueDate = new Date(updateData.dueDate);
 }
 if (updateData.completedAt) {
   updateData.completedAt = new Date(updateData.completedAt);
+}
+if (updateData.fixDate) {
+  updateData.fixDate = new Date(updateData.fixDate);
 }
 if (updateData.uatEtaDate) {
   updateData.uatEtaDate = new Date(updateData.uatEtaDate);
@@ -1353,7 +1452,7 @@ router.patch(
       let completedAtClause = "";
 
       if (completedStatuses.includes(status)) {
-        completedAtClause = ", COMPLETED_AT = :completedAt";
+        completedAtClause = ", COMPLETED_AT = :completedAt, FIX_DATE = NVL(FIX_DATE, :completedAt)";
         binds.completedAt = new Date();
       } else {
         completedAtClause = ", COMPLETED_AT = NULL";
@@ -1778,7 +1877,7 @@ router.post(
 // GET --> fetch all logs of the employee for a task component
 router.get(
   "/components/:id/logs",
-  authMiddleware(["employee", "admin", "manager","lt","alt","head_lt"]),async (req, res) => {
+  authMiddleware(["employee", "admin", "manager","lt","alt","head_lt","read_only"]),async (req, res) => {
       return safeRoute(req, res, async (connection) => {
 
       const componentId = req.params.id;
