@@ -25,6 +25,20 @@ if (applicationId && String(applicationId).trim() !== "" && applicationId !== "a
 
   // Role-based hierarchy visibility
   switch (role) {
+    case ROLE.READ_ONLY:
+      whereClauses.push(`
+        e.id IN (
+          SELECT employee_id
+          FROM employee_applications
+          WHERE application_id IN (
+            SELECT application_id
+            FROM employee_applications
+            WHERE employee_id = :readOnlyUserId
+          )
+        )
+      `);
+      binds.readOnlyUserId = Number(id);
+      break;
     case ROLE.HEAD_LT:
       whereClauses.push(`
         e.id IN (
