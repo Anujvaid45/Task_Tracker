@@ -6,6 +6,7 @@ const ROLE = {
   MANAGER: "manager", 
   ADMIN: "admin",     
   EMPLOYEE: "employee",
+  READ_ONLY: "read_only",
 };
 
 module.exports = { ROLE };
