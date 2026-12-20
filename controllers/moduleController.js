@@ -131,7 +131,17 @@ exports.getModules = async (req, res) => {
 let visibilityWhere = "";
 let finalBinds = {};
 
-if (req.user.role === "admin" || req.user.role ==="employee") {
+if (req.user.role === "read_only") {
+  // Read-only access is scoped only by the applications mapped to the user.
+  visibilityWhere = `
+    m.application_id IN (
+      SELECT application_id
+      FROM employee_applications
+      WHERE employee_id = :readOnlyUserId
+    )
+  `;
+  finalBinds.readOnlyUserId = Number(req.user.id);
+} else if (req.user.role === "admin" || req.user.role ==="employee") {
   // TL → show modules of his manager
   visibilityWhere = `
     m.manager_id = (
@@ -155,6 +165,10 @@ if (req.user.role === "admin" || req.user.role ==="employee") {
   `;
 
   finalBinds = { ...binds }; // use only oracle visibility binds
+}
+
+if (applicationId) {
+  finalBinds.applicationId = Number(applicationId);
 }
     const query = `
   SELECT
@@ -216,13 +230,27 @@ exports.getModuleById = async (req, res) => {
       SELECT m.id, m.name, m.description, m.manager_id, m.application_id
       FROM modules m
       WHERE m.id = :moduleId
-      AND m.manager_id IN (
-        SELECT e.id
-        FROM employees e
-        WHERE 1=1
-        ${sqlCondition}
+      AND (
+        :isReadOnly = 1
+        AND m.application_id IN (
+          SELECT application_id
+          FROM employee_applications
+          WHERE employee_id = :readOnlyUserId
+        )
+        OR (
+          :isReadOnly = 0
+          AND m.manager_id IN (
+            SELECT e.id
+            FROM employees e
+            WHERE 1=1
+            ${sqlCondition}
+          )
+        )
       )
     `;
+
+    binds.readOnlyUserId = Number(user.id);
+    binds.isReadOnly = user.role === "read_only" ? 1 : 0;
 
     const result = await executeQuery(query, binds, {
       outFormat: oracledb.OUT_FORMAT_OBJECT,

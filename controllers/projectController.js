@@ -1,5 +1,6 @@
 const oracledb = require("oracledb");
 const {buildVisibilityOracle} = require('../utils/visibilityOracle')
+const XLSX = require("xlsx");
 
 // Helper for UI date formatting
 const formatDate = (date) => {
@@ -318,6 +319,19 @@ if (req.user.role === "admin" || req.user.role === "employee") {
   `;
 }
 
+if (req.user.role === "read_only") {
+  where = "WHERE 1=1";
+  finalBinds = {};
+  where += `
+    AND m.application_id IN (
+      SELECT application_id
+      FROM employee_applications
+      WHERE employee_id = :readOnlyUserId
+    )
+  `;
+  finalBinds.readOnlyUserId = Number(req.user.id);
+}
+
    if (filters.moduleId) {
   where += ` AND p.module_id = :moduleId`;
   finalBinds.moduleId = Number(filters.moduleId);
@@ -452,7 +466,6 @@ const computedStatus = computeOnTrackStatus(
 
       // Always return real-time value
       project.onTrackStatus = computedStatus;
-console.log(storedStatus,computedStatus)
       // Sync DB only if mismatch
       if (storedStatus !== computedStatus) {
         await connection.execute(
@@ -560,6 +573,19 @@ exports.getProjectNames = async (req, res) => {
        2️⃣ Optional Filters
     --------------------------------------------------------- */
 
+    if (user.role === "read_only") {
+      where = "WHERE 1=1";
+      finalBinds = {};
+      where += `
+        AND m.application_id IN (
+          SELECT application_id
+          FROM employee_applications
+          WHERE employee_id = :readOnlyUserId
+        )
+      `;
+      finalBinds.readOnlyUserId = Number(user.id);
+    }
+
     if (applicationId && applicationId !== "all") {
       where += ` AND m.application_id = :applicationId`;
       finalBinds.applicationId = Number(applicationId);
@@ -617,15 +643,29 @@ exports.getProjectById = async (req, res) => {
   let connection;
   try {
     connection = await oracledb.getConnection();
-    const managerId = req.user.managerId || req.user.id;
     const projectId = req.params.id;
+    const managerId = req.user.managerId || req.user.id;
+    const isReadOnly = req.user.role === "read_only";
 
     const result = await connection.execute(
       `SELECT p.*, m.name AS module_name
        FROM projects p
        LEFT JOIN modules m ON p.module_id = m.id
-       WHERE p.id = :projectId AND p.manager_id = :managerId`,
-      { projectId, managerId },
+       WHERE p.id = :projectId
+         AND (
+           (:isReadOnly = 1 AND m.application_id IN (
+             SELECT application_id
+             FROM employee_applications
+             WHERE employee_id = :readOnlyUserId
+           ))
+           OR (:isReadOnly = 0 AND p.manager_id = :managerId)
+         )`,
+      {
+        projectId,
+        managerId,
+        isReadOnly: isReadOnly ? 1 : 0,
+        readOnlyUserId: Number(req.user.id),
+      },
       { outFormat: oracledb.OUT_FORMAT_OBJECT }
     );
 
@@ -960,7 +1000,6 @@ const incomingChanges = Array.isArray(projectChanges)
   : [];
 
     const mergedChanges = [...existingChanges, ...incomingChanges];
-    console.log("merged",mergedChanges," ","exisiting",existingChanges," ","incoming",incomingChanges)
     const finalProjectChangesReceived =
       mergedChanges.length > 0 ? JSON.stringify(mergedChanges) : null;
 
@@ -996,11 +1035,6 @@ const incomingChanges = Array.isArray(projectChanges)
         changes,
       });
     }
-console.log(
-  "FINAL VALUES",
-  allowedFields.project_stage,
-  allowedFields.on_track_status
-);
     // --------------------------------------------------
     // UPDATE PROJECT
     // --------------------------------------------------
@@ -1051,7 +1085,6 @@ console.log(
       },
       { autoCommit: true }
     );
-console.log(finalProjectChangesReceived)
     // --------------------------------------------------
     // Fetch updated project
     // --------------------------------------------------
@@ -1173,8 +1206,21 @@ exports.getProjectAnalytics = async (req, res) => {
     }
 
     /* ---------------------------------------------------------
-       2️⃣ Optional Application Filter
+       2️⃣ Read-only application restriction and optional filter
     --------------------------------------------------------- */
+
+    if (user.role === "read_only") {
+      where = "WHERE 1=1";
+      finalBinds = {};
+      where += `
+        AND m.application_id IN (
+          SELECT application_id
+          FROM employee_applications
+          WHERE employee_id = :readOnlyUserId
+        )
+      `;
+      finalBinds.readOnlyUserId = Number(user.id);
+    }
 
     if (applicationId && applicationId !== "all") {
       where += ` AND m.application_id = :applicationId`;
@@ -1286,3 +1332,1753 @@ exports.getProjectAnalytics = async (req, res) => {
   }
 };
 
+
+//download bulk template
+exports.downloadProjectBulkTemplate = async (req, res) => {
+  try {
+    const headers = [
+      "Application",
+      "Module",
+      "Team",
+      "Project Name",
+      "Description",
+      "Start Date",
+      "Planned End Date",
+      "Estimated Days",
+      "Priority",
+      "Project Stage",
+      "Project Cost",
+      "ROI",
+      "Platform",
+      "CR Numbers",
+      "Tech FPR TL",
+      "Business FPR TL",
+      "BSG FPR",
+      "BRS Filename",
+      "Dependencies",
+      "BSG Remarks",
+      "Remarks"
+    ];
+
+    const worksheet = XLSX.utils.aoa_to_sheet([
+      headers
+    ]);
+
+    const instructions = [
+      ["Project Bulk Upload - Instructions"],
+      [""],
+      ["Required Fields"],
+      ["Application", "Required"],
+      ["Module", "Required"],
+      ["Project Name", "Required"],
+      [""],
+      ["Optional Fields"],
+      ["Team", "Optional"],
+      ["Description", "Optional"],
+      ["Start Date", "YYYY-MM-DD"],
+      ["Planned End Date", "YYYY-MM-DD"],
+      ["Estimated Days", "Optional - numeric"],
+      ["Priority", "Must match existing priority values"],
+      ["Project Stage", "Must match existing project stage values"],
+      ["Project Cost", "Optional - numeric"],
+      ["ROI", "Optional - numeric"],
+      ["Platform", "Optional"],
+      ["CR Numbers", "Optional"],
+      ["Tech FPR TL", "Optional"],
+      ["Business FPR TL", "Optional"],
+      ["BSG FPR", "Optional"],
+      ["BRS Filename", "Optional"],
+      ["Dependencies", "Optional"],
+      ["BSG Remarks", "Optional"],
+      ["Remarks", "Optional"],
+      [""],
+      ["Application / Module Creation"],
+      [
+        "If the Application does not exist",
+        "it will be created automatically during confirmation."
+      ],
+      [
+        "If the Module does not exist",
+        "it will be created automatically under the selected Application."
+      ],
+      [""],
+      ["Important"],
+      [
+        "Validation happens before any data is inserted into the database."
+      ],
+      [
+        "Data is inserted only after the user confirms the upload."
+      ]
+    ];
+
+    const instructionSheet = XLSX.utils.aoa_to_sheet(instructions);
+
+    // Column widths
+    worksheet["!cols"] = headers.map((header) => ({
+      wch: Math.max(header.length + 3, 18)
+    }));
+
+    instructionSheet["!cols"] = [
+      { wch: 35 },
+      { wch: 70 }
+    ];
+
+    const workbook = XLSX.utils.book_new();
+
+    XLSX.utils.book_append_sheet(
+      workbook,
+      worksheet,
+      "Projects"
+    );
+
+    XLSX.utils.book_append_sheet(
+      workbook,
+      instructionSheet,
+      "Instructions"
+    );
+
+    const buffer = XLSX.write(workbook, {
+      type: "buffer",
+      bookType: "xlsx"
+    });
+
+    res.setHeader(
+      "Content-Disposition",
+      "attachment; filename=Projects_Bulk_Upload_Template.xlsx"
+    );
+
+    res.setHeader(
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    );
+
+    res.send(buffer);
+
+  } catch (err) {
+    console.error(
+      "Failed to generate project bulk upload template:",
+      err
+    );
+
+    res.status(500).json({
+      error: "Failed to generate bulk upload template"
+    });
+  }
+};
+
+exports.validateBulkProjects = async (req, res) => {
+  let connection;
+
+  try {
+    if (!req.file) {
+      return res.status(400).json({
+        success: false,
+        error: "Please upload an Excel file"
+      });
+    }
+
+    connection = await oracledb.getConnection();
+
+    // --------------------------------------------------
+    // 1. Read Excel
+    // --------------------------------------------------
+
+    const workbook = XLSX.read(req.file.buffer, {
+      type: "buffer",
+      cellDates: true
+    });
+
+    if (!workbook.SheetNames.length) {
+      return res.status(400).json({
+        success: false,
+        error: "Excel file does not contain any sheet"
+      });
+    }
+
+    const sheetName = workbook.SheetNames[0];
+    const worksheet = workbook.Sheets[sheetName];
+
+    const rows = XLSX.utils.sheet_to_json(worksheet, {
+      defval: "",
+      raw: false
+    });
+
+    if (!rows.length) {
+      return res.status(400).json({
+        success: false,
+        error: "Excel file does not contain any project rows"
+      });
+    }
+
+    // --------------------------------------------------
+    // 2. Allowed values
+    // --------------------------------------------------
+
+    const allowedStages = [
+      "BRS_Discussion",
+      "Approach_Preparation",
+      "Approach_Finalization",
+      "Under_Development",
+      "Under_QA",
+      "Under_UAT",
+      "UAT_Signoff",
+      "Under_Preprod",
+      "Preprod_Signoff",
+      "Live",
+      "Hold"
+    ];
+
+    const allowedPriorities = [
+      "High",
+      "Medium",
+      "Low",
+      "Regulatory"
+    ];
+
+    // --------------------------------------------------
+    // 3. Fetch existing Applications
+    // --------------------------------------------------
+
+    const applicationResult = await connection.execute(
+      `
+        SELECT ID, NAME
+        FROM applications
+      `,
+      {},
+      {
+        outFormat: oracledb.OUT_FORMAT_OBJECT
+      }
+    );
+
+    const applicationMap = new Map();
+
+    applicationResult.rows.forEach((row) => {
+      applicationMap.set(
+        String(row.NAME).trim().toLowerCase(),
+        {
+          id: row.ID,
+          name: row.NAME
+        }
+      );
+    });
+
+    // --------------------------------------------------
+    // 4. Fetch existing Modules
+    // --------------------------------------------------
+
+    const moduleResult = await connection.execute(
+      `
+        SELECT ID, NAME, DESCRIPTION, MANAGER_ID, APPLICATION_ID
+        FROM modules
+      `,
+      {},
+      {
+        outFormat: oracledb.OUT_FORMAT_OBJECT
+      }
+    );
+
+    const moduleMap = new Map();
+
+    moduleResult.rows.forEach((row) => {
+      const key = `${row.APPLICATION_ID || ""}|${String(
+        row.NAME
+      ).trim().toLowerCase()}`;
+
+      moduleMap.set(key, {
+        id: row.ID,
+        name: row.NAME,
+        description: row.DESCRIPTION,
+        managerId: row.MANAGER_ID,
+        applicationId: row.APPLICATION_ID
+      });
+    });
+
+    // --------------------------------------------------
+    // 5. Fetch employees
+    // --------------------------------------------------
+
+    const employeeResult = await connection.execute(
+      `
+        SELECT ID, NAME
+        FROM employees
+      `,
+      {},
+      {
+        outFormat: oracledb.OUT_FORMAT_OBJECT
+      }
+    );
+
+    const employeeMap = new Map();
+
+    employeeResult.rows.forEach((row) => {
+      employeeMap.set(
+        String(row.NAME).trim().toLowerCase(),
+        {
+          id: row.ID,
+          name: row.NAME
+        }
+      );
+
+      employeeMap.set(
+        String(row.ID),
+        {
+          id: row.ID,
+          name: row.NAME
+        }
+      );
+    });
+
+    // --------------------------------------------------
+    // 6. Existing project names
+    // --------------------------------------------------
+
+    const projectResult = await connection.execute(
+      `
+        SELECT ID, NAME
+        FROM projects
+      `,
+      {},
+      {
+        outFormat: oracledb.OUT_FORMAT_OBJECT
+      }
+    );
+
+    const existingProjectNames = new Map();
+
+    projectResult.rows.forEach((row) => {
+      existingProjectNames.set(
+        String(row.NAME).trim().toLowerCase(),
+        row.ID
+      );
+    });
+
+    // --------------------------------------------------
+    // 7. Normalize helper
+    // --------------------------------------------------
+
+    const clean = (value) => {
+      if (value === null || value === undefined) {
+        return "";
+      }
+
+      return String(value).trim();
+    };
+
+    const parseNumber = (value) => {
+      if (value === null || value === undefined || value === "") {
+        return null;
+      }
+
+      const number = Number(value);
+
+      return Number.isFinite(number) ? number : null;
+    };
+
+    const parseDate = (value) => {
+      if (!value) return null;
+
+      const date = new Date(value);
+
+      if (isNaN(date.getTime())) {
+        return null;
+      }
+
+      return date;
+    };
+
+    // --------------------------------------------------
+    // 8. Track duplicates inside Excel
+    // --------------------------------------------------
+
+    const excelProjectNames = new Set();
+
+    const newApplications = new Map();
+    const newModules = new Map();
+
+    const validatedRows = [];
+
+    // --------------------------------------------------
+    // 9. Validate every Excel row
+    // --------------------------------------------------
+
+    rows.forEach((row, index) => {
+      const rowNumber = index + 2;
+
+      const errors = [];
+
+      const application = clean(row.Application);
+      const module = clean(row.Module);
+      const projectName = clean(row["Project Name"]);
+
+      const team = clean(row.Team);
+      const description = clean(row.Description);
+
+      const startDateRaw = clean(row["Start Date"]);
+      const plannedEndDateRaw = clean(row["Planned End Date"]);
+
+      const estimatedDaysRaw = clean(row["Estimated Days"]);
+      const priority = clean(row.Priority);
+
+      const projectStage =
+        clean(row["Project Stage"]) || "BRS_Discussion";
+
+      const projectCostRaw = clean(row["Project Cost"]);
+      const roiRaw = clean(row.ROI);
+
+      const platform = clean(row.Platform);
+      const crNumbers = clean(row["CR Numbers"]);
+
+      const techFprTl = clean(row["Tech FPR TL"]);
+      const businessFprTl = clean(row["Business FPR TL"]);
+      const bsgFpr = clean(row["BSG FPR"]);
+
+      const brsFilename = clean(row["BRS Filename"]);
+      const dependencyOn = clean(row.Dependencies);
+      const bsgRemarks = clean(row["BSG Remarks"]);
+      const remarks = clean(row.Remarks);
+
+      // -----------------------------------------------
+      // Required fields
+      // -----------------------------------------------
+
+      if (!application) {
+        errors.push("Application is required");
+      }
+
+      if (!module) {
+        errors.push("Module is required");
+      }
+
+      if (!projectName) {
+        errors.push("Project Name is required");
+      }
+
+      // -----------------------------------------------
+      // Application
+      // -----------------------------------------------
+
+      let applicationInfo = null;
+      let applicationStatus = "EXISTING";
+
+      if (application) {
+        const applicationKey = application.toLowerCase();
+
+        applicationInfo = applicationMap.get(applicationKey);
+
+        if (!applicationInfo) {
+          applicationStatus = "NEW";
+
+          if (!newApplications.has(applicationKey)) {
+            newApplications.set(applicationKey, application);
+          }
+        }
+      }
+
+      // -----------------------------------------------
+      // Module
+      // -----------------------------------------------
+
+      let moduleInfo = null;
+      let moduleStatus = "EXISTING";
+
+      if (module && application) {
+        const applicationId = applicationInfo?.id || `NEW:${application.toLowerCase()}`;
+
+        const moduleKey = `${applicationId}|${module.toLowerCase()}`;
+
+        moduleInfo = moduleMap.get(moduleKey);
+
+        if (!moduleInfo) {
+          moduleStatus = "NEW";
+
+          const newModuleKey = `${application.toLowerCase()}|${module.toLowerCase()}`;
+
+          if (!newModules.has(newModuleKey)) {
+            newModules.set(newModuleKey, {
+              name: module,
+              application: application
+            });
+          }
+        }
+      }
+
+      // -----------------------------------------------
+      // Project duplicate
+      // -----------------------------------------------
+
+      if (projectName) {
+        const projectKey = projectName.toLowerCase();
+
+        if (excelProjectNames.has(projectKey)) {
+          errors.push(
+            "Duplicate Project Name found in Excel"
+          );
+        } else {
+          excelProjectNames.add(projectKey);
+        }
+
+        if (existingProjectNames.has(projectKey)) {
+          errors.push(
+            "Project Name already exists in database"
+          );
+        }
+      }
+
+      // -----------------------------------------------
+      // Dates
+      // -----------------------------------------------
+
+      const startDate = parseDate(startDateRaw);
+      const plannedEndDate = parseDate(plannedEndDateRaw);
+
+      if (startDateRaw && !startDate) {
+        errors.push("Invalid Start Date");
+      }
+
+      if (plannedEndDateRaw && !plannedEndDate) {
+        errors.push("Invalid Planned End Date");
+      }
+
+      if (startDate && plannedEndDate) {
+        const start = new Date(startDate);
+        const end = new Date(plannedEndDate);
+
+        start.setHours(0, 0, 0, 0);
+        end.setHours(0, 0, 0, 0);
+
+        if (start > end) {
+          errors.push(
+            "Start Date cannot be after Planned End Date"
+          );
+        }
+      }
+
+      // -----------------------------------------------
+      // Estimated Days
+      // -----------------------------------------------
+
+      let estimatedDays = null;
+
+      if (estimatedDaysRaw) {
+        estimatedDays = parseNumber(estimatedDaysRaw);
+
+        if (estimatedDays === null) {
+          errors.push(
+            "Estimated Days must be numeric"
+          );
+        }
+      }
+
+      // -----------------------------------------------
+      // Project Cost
+      // -----------------------------------------------
+
+      let projectCost = null;
+
+      if (projectCostRaw) {
+        projectCost = parseNumber(projectCostRaw);
+
+        if (projectCost === null) {
+          errors.push(
+            "Project Cost must be numeric"
+          );
+        }
+      }
+
+      // -----------------------------------------------
+      // ROI
+      // -----------------------------------------------
+
+      let roi = null;
+
+      if (roiRaw) {
+        roi = parseNumber(roiRaw);
+
+        if (roi === null) {
+          errors.push("ROI must be numeric");
+        }
+      }
+
+      // -----------------------------------------------
+      // Priority
+      // -----------------------------------------------
+
+      if (
+        priority &&
+        !allowedPriorities.includes(priority)
+      ) {
+        errors.push(
+          `Invalid Priority: ${priority}`
+        );
+      }
+
+      // -----------------------------------------------
+      // Project Stage
+      // -----------------------------------------------
+
+      if (!allowedStages.includes(projectStage)) {
+        errors.push(
+          `Invalid Project Stage: ${projectStage}`
+        );
+      }
+
+      // -----------------------------------------------
+      // Tech FPR TL
+      // -----------------------------------------------
+
+      let techFprTlInfo = null;
+
+      if (techFprTl) {
+        techFprTlInfo = employeeMap.get(
+          techFprTl.toLowerCase()
+        ) || employeeMap.get(String(techFprTl));
+
+        if (!techFprTlInfo) {
+          errors.push(
+            `Tech FPR TL not found: ${techFprTl}`
+          );
+        }
+      }
+
+      // -----------------------------------------------
+      // Final normalized data
+      // -----------------------------------------------
+
+      validatedRows.push({
+        rowNumber,
+
+        status: errors.length === 0
+          ? "VALID"
+          : "INVALID",
+
+        errors,
+
+        application: {
+          value: application,
+          status: applicationStatus,
+          id: applicationInfo?.id || null,
+          name: applicationInfo?.name || application
+        },
+
+        module: {
+          value: module,
+          status: moduleStatus,
+          id: moduleInfo?.id || null,
+          name: module
+        },
+
+        data: {
+          applicationName: application,
+          moduleId: moduleInfo?.id || null,
+          moduleName: module,
+
+          team,
+          name: projectName,
+          description,
+
+          startDate: startDateRaw || null,
+          plannedEndDate: plannedEndDateRaw || null,
+
+          days: estimatedDays,
+
+          priority: priority || null,
+          projectStage,
+
+          projectCost,
+          roi,
+
+          platform,
+          crNumbers,
+
+          techFprTl:
+            techFprTlInfo?.id || null,
+
+          techFprTlName:
+            techFprTlInfo?.name || techFprTl || null,
+
+          businessFprTl,
+          bsgFpr,
+
+          brsFilename,
+          dependencyOn,
+          bsgRemarks,
+          remarks
+        }
+      });
+    });
+
+    // --------------------------------------------------
+    // 10. Summary
+    // --------------------------------------------------
+
+    const validRows = validatedRows.filter(
+      row => row.status === "VALID"
+    );
+
+    const invalidRows = validatedRows.filter(
+      row => row.status === "INVALID"
+    );
+
+    res.json({
+      success: true,
+
+      totalRows: validatedRows.length,
+      validRows: validRows.length,
+      invalidRows: invalidRows.length,
+
+      newApplications: Array.from(
+        newApplications.values()
+      ),
+
+      newModules: Array.from(
+        newModules.values()
+      ),
+
+      rows: validatedRows
+    });
+
+  } catch (err) {
+    console.error(
+      "Bulk project validation failed:",
+      err
+    );
+
+    res.status(500).json({
+      success: false,
+      error: err.message
+    });
+
+  } finally {
+    if (connection) {
+      try {
+        await connection.close();
+      } catch (err) {
+        console.error(err);
+      }
+    }
+  }
+};
+
+const parseDate = (value) => {
+  if (!value) return null;
+
+  const date = new Date(value);
+
+  if (isNaN(date.getTime())) {
+    return null;
+  }
+
+  return new Date(
+    Date.UTC(
+      date.getFullYear(),
+      date.getMonth(),
+      date.getDate()
+    )
+  );
+};
+
+const formatBulkDate = (date) => {
+  if (!date) return null;
+
+  const d = new Date(date);
+
+  if (isNaN(d.getTime())) {
+    return null;
+  }
+
+  return `${d.getUTCFullYear()}-${String(
+    d.getUTCMonth() + 1
+  ).padStart(2, "0")}-${String(
+    d.getUTCDate()
+  ).padStart(2, "0")}`;
+};
+
+exports.confirmBulkProjects = async (req, res) => {
+  let connection;
+
+  try {
+    // =========================================================
+    // 1. FILE CHECK
+    // =========================================================
+    if (!req.file) {
+      return res.status(400).json({
+        error: "Excel file is required"
+      });
+    }
+
+    // =========================================================
+    // 2. READ EXCEL
+    // =========================================================
+    const workbook = XLSX.read(req.file.buffer, {
+      type: "buffer",
+      cellDates: true
+    });
+
+    const sheetName = workbook.SheetNames[0];
+
+    if (!sheetName) {
+      return res.status(400).json({
+        error: "Excel file contains no worksheets"
+      });
+    }
+
+    const sheet = workbook.Sheets[sheetName];
+
+    const rows = XLSX.utils.sheet_to_json(sheet, {
+      defval: "",
+      raw: false
+    });
+
+    if (!rows.length) {
+      return res.status(400).json({
+        error: "Excel file contains no project rows"
+      });
+    }
+
+    // =========================================================
+    // 3. REVALIDATE THE SAME DATA
+    // =========================================================
+    //
+    // IMPORTANT:
+    // The confirm API performs the same validations that are
+    // performed during the validation phase before inserting
+    // anything into Oracle.
+    //
+    // =========================================================
+
+    const applicationResults = await oracledb.getConnection();
+
+    let validationConnection;
+
+    try {
+      validationConnection = applicationResults;
+
+      // -------------------------------------------------------
+      // Existing applications
+      // -------------------------------------------------------
+      const appResult = await validationConnection.execute(
+        `SELECT id, name FROM applications`,
+        {},
+        {
+          outFormat: oracledb.OUT_FORMAT_OBJECT
+        }
+      );
+
+      const applicationMap = new Map();
+
+      appResult.rows.forEach(row => {
+        applicationMap.set(
+          String(row.NAME).trim().toLowerCase(),
+          row.ID
+        );
+      });
+
+      // -------------------------------------------------------
+      // Existing modules
+      // -------------------------------------------------------
+      const moduleResult = await validationConnection.execute(
+        `
+        SELECT id, name, application_id
+        FROM modules
+        `,
+        {},
+        {
+          outFormat: oracledb.OUT_FORMAT_OBJECT
+        }
+      );
+
+      const moduleMap = new Map();
+
+      moduleResult.rows.forEach(row => {
+        const key =
+          `${row.APPLICATION_ID}|${String(row.NAME)
+            .trim()
+            .toLowerCase()}`;
+
+        moduleMap.set(key, row.ID);
+      });
+
+      // -------------------------------------------------------
+      // Existing projects
+      // -------------------------------------------------------
+      const projectResult = await validationConnection.execute(
+        `
+        SELECT LOWER(TRIM(name)) AS NAME
+        FROM projects
+        `,
+        {},
+        {
+          outFormat: oracledb.OUT_FORMAT_OBJECT
+        }
+      );
+
+      const existingProjectNames = new Set();
+
+      projectResult.rows.forEach(row => {
+        existingProjectNames.add(row.NAME);
+      });
+
+      const allowedPriorities = [
+        "High",
+        "Medium",
+        "Low",
+        "Regulatory"
+      ];
+
+      const allowedStages = [
+        "BRS_Discussion",
+        "Approach_Preparation",
+        "Approach_Finalization",
+        "Under_Development",
+        "Under_QA",
+        "Under_UAT",
+        "UAT_Signoff",
+        "Under_Preprod",
+        "Preprod_Signoff",
+        "Live",
+        "Hold"
+      ];
+
+      const validationErrors = [];
+
+      const excelProjectNames = new Set();
+
+      // -------------------------------------------------------
+      // Helper: parse date
+      // -------------------------------------------------------
+      const parseDate = (value) => {
+        if (!value) return null;
+
+        const dateObj = new Date(value);
+
+        if (isNaN(dateObj.getTime())) {
+          return null;
+        }
+
+        return dateObj;
+      };
+
+      // -------------------------------------------------------
+      // Helper: number validation
+      // -------------------------------------------------------
+      const isValidNumber = (value) => {
+        if (
+          value === undefined ||
+          value === null ||
+          String(value).trim() === ""
+        ) {
+          return true;
+        }
+
+        return Number.isFinite(Number(value));
+      };
+
+      // -------------------------------------------------------
+      // Validate every row
+      // -------------------------------------------------------
+      rows.forEach((row, index) => {
+
+        const rowNumber = index + 2;
+        const errors = [];
+
+        const application =
+          String(row["Application"] || "").trim();
+
+        const module =
+          String(row["Module"] || "").trim();
+
+        const projectName =
+          String(row["Project Name"] || "").trim();
+
+        // -----------------------------------------------------
+        // Required fields
+        // -----------------------------------------------------
+        if (!application) {
+          errors.push("Application is required");
+        }
+
+        if (!module) {
+          errors.push("Module is required");
+        }
+
+        if (!projectName) {
+          errors.push("Project Name is required");
+        }
+
+        // -----------------------------------------------------
+        // Duplicate project in Excel
+        // -----------------------------------------------------
+        const projectKey =
+          projectName.toLowerCase();
+
+        if (projectName) {
+
+          if (excelProjectNames.has(projectKey)) {
+            errors.push(
+              "Duplicate Project Name in Excel"
+            );
+          }
+
+          excelProjectNames.add(projectKey);
+
+          // ---------------------------------------------------
+          // Duplicate project in DB
+          // ---------------------------------------------------
+          if (existingProjectNames.has(projectKey)) {
+            errors.push(
+              "Project already exists in database"
+            );
+          }
+        }
+
+        // -----------------------------------------------------
+        // Dates
+        // -----------------------------------------------------
+        const startDate =
+          row["Start Date"];
+
+        const plannedEndDate =
+          row["Planned End Date"];
+
+        const parsedStart =
+          parseDate(startDate);
+
+        const parsedEnd =
+          parseDate(plannedEndDate);
+
+        if (
+          startDate &&
+          !parsedStart
+        ) {
+          errors.push(
+            "Invalid Start Date"
+          );
+        }
+
+        if (
+          plannedEndDate &&
+          !parsedEnd
+        ) {
+          errors.push(
+            "Invalid Planned End Date"
+          );
+        }
+
+        if (
+          parsedStart &&
+          parsedEnd &&
+          parsedEnd < parsedStart
+        ) {
+          errors.push(
+            "Planned End Date cannot be before Start Date"
+          );
+        }
+
+        // -----------------------------------------------------
+        // Numeric fields
+        // -----------------------------------------------------
+        if (
+          !isValidNumber(
+            row["Estimated Days"]
+          )
+        ) {
+          errors.push(
+            "Estimated Days must be numeric"
+          );
+        }
+
+        if (
+          !isValidNumber(
+            row["Project Cost"]
+          )
+        ) {
+          errors.push(
+            "Project Cost must be numeric"
+          );
+        }
+
+        if (
+          !isValidNumber(
+            row["ROI"]
+          )
+        ) {
+          errors.push(
+            "ROI must be numeric"
+          );
+        }
+
+        // -----------------------------------------------------
+        // Priority
+        // -----------------------------------------------------
+        const priority =
+          String(row["Priority"] || "").trim();
+
+        if (
+          priority &&
+          !allowedPriorities.includes(priority)
+        ) {
+          errors.push(
+            `Invalid Priority. Allowed values: ${allowedPriorities.join(", ")}`
+          );
+        }
+
+        // -----------------------------------------------------
+        // Project Stage
+        // -----------------------------------------------------
+        const projectStage =
+          String(row["Project Stage"] || "").trim();
+
+        if (
+          projectStage &&
+          !allowedStages.includes(projectStage)
+        ) {
+          errors.push(
+            `Invalid Project Stage. Allowed values: ${allowedStages.join(", ")}`
+          );
+        }
+
+        if (errors.length > 0) {
+          validationErrors.push({
+            row: rowNumber,
+            projectName,
+            errors
+          });
+        }
+      });
+
+      // -------------------------------------------------------
+      // If validation failed, DO NOT INSERT ANYTHING
+      // -------------------------------------------------------
+      if (validationErrors.length > 0) {
+
+        await validationConnection.close();
+        validationConnection = null;
+
+        return res.status(400).json({
+          message: "Bulk upload validation failed",
+          totalRows: rows.length,
+          validRows:
+            rows.length - validationErrors.length,
+          invalidRows:
+            validationErrors.length,
+          errors: validationErrors
+        });
+      }
+      await validationConnection.close();
+      validationConnection = null;
+    } catch (validationError) {
+
+      if (validationConnection) {
+        try {
+          await validationConnection.close();
+        } catch (e) {
+          console.error(e);
+        }
+      }
+
+      throw validationError;
+    }
+
+    // =========================================================
+    // 4. START TRANSACTION
+    // =========================================================
+    connection = await oracledb.getConnection();
+
+    // No autoCommit anywhere below.
+    // Everything will be committed only at the end.
+
+    const managerId =
+      req.user.managerId || req.user.id;
+
+    if (!managerId) {
+      throw new Error(
+        "Unable to determine manager ID for bulk upload"
+      );
+    }
+
+    // =========================================================
+    // 5. LOAD APPLICATIONS
+    // =========================================================
+    const applicationResult =
+      await connection.execute(
+        `
+        SELECT id, name
+        FROM applications
+        `,
+        {},
+        {
+          outFormat: oracledb.OUT_FORMAT_OBJECT
+        }
+      );
+
+    const applicationMap = new Map();
+
+    applicationResult.rows.forEach(row => {
+      applicationMap.set(
+        String(row.NAME)
+          .trim()
+          .toLowerCase(),
+        row.ID
+      );
+    });
+
+    // =========================================================
+    // 6. LOAD MODULES
+    // =========================================================
+    const moduleResult =
+      await connection.execute(
+        `
+        SELECT id, name, application_id
+        FROM modules
+        `,
+        {},
+        {
+          outFormat: oracledb.OUT_FORMAT_OBJECT
+        }
+      );
+
+    const moduleMap = new Map();
+
+    moduleResult.rows.forEach(row => {
+
+      const key =
+        `${row.APPLICATION_ID}|${String(row.NAME)
+          .trim()
+          .toLowerCase()}`;
+
+      moduleMap.set(
+        key,
+        row.ID
+      );
+    });
+
+    // =========================================================
+    // 7. COUNTERS
+    // =========================================================
+    let applicationsCreated = 0;
+    let modulesCreated = 0;
+    let projectsCreated = 0;
+
+    // =========================================================
+    // 8. PROCESS EACH PROJECT
+    // =========================================================
+    for (
+      let index = 0;
+      index < rows.length;
+      index++
+    ) {
+
+      const row = rows[index];
+      const rowNumber = index + 2;
+
+      const applicationName =
+        String(row["Application"] || "").trim();
+
+      const moduleName =
+        String(row["Module"] || "").trim();
+
+      const projectName =
+        String(row["Project Name"] || "").trim();
+
+      // =======================================================
+      // APPLICATION
+      // =======================================================
+      const applicationKey =
+        applicationName.toLowerCase();
+
+      let applicationId =
+        applicationMap.get(applicationKey);
+
+      if (!applicationId) {
+
+        const applicationInsert =
+          await connection.execute(
+            `
+            INSERT INTO applications (
+              id,
+              name
+            )
+            VALUES (
+              applications_seq.NEXTVAL,
+              :name
+            )
+            RETURNING id INTO :newId
+            `,
+            {
+              name: applicationName,
+              newId: {
+                dir: oracledb.BIND_OUT,
+                type: oracledb.NUMBER
+              }
+            },
+            {
+              autoCommit: false
+            }
+          );
+
+        applicationId =
+          applicationInsert.outBinds.newId[0];
+
+        applicationMap.set(
+          applicationKey,
+          applicationId
+        );
+
+        applicationsCreated++;
+      }
+
+      // =======================================================
+      // MODULE
+      // =======================================================
+      const moduleKey =
+        `${applicationId}|${moduleName.toLowerCase()}`;
+
+      let moduleId =
+        moduleMap.get(moduleKey);
+
+      if (!moduleId) {
+
+        const moduleInsert =
+          await connection.execute(
+            `
+            INSERT INTO modules (
+              id,
+              name,
+              description,
+              manager_id,
+              application_id
+            )
+            VALUES (
+              modules_seq.NEXTVAL,
+              :name,
+              :description,
+              :managerId,
+              :applicationId
+            )
+            RETURNING id INTO :newId
+            `,
+            {
+              name: moduleName,
+              description: null,
+              managerId,
+              applicationId,
+
+              newId: {
+                dir: oracledb.BIND_OUT,
+                type: oracledb.NUMBER
+              }
+            },
+            {
+              autoCommit: false
+            }
+          );
+
+        moduleId =
+          moduleInsert.outBinds.newId[0];
+
+        moduleMap.set(
+          moduleKey,
+          moduleId
+        );
+
+        modulesCreated++;
+      }
+
+      // =======================================================
+      // DATES
+      // =======================================================
+      const validStart =
+        parseDate(row["Start Date"]);
+
+      const validEnd =
+        parseDate(row["Planned End Date"]);
+
+      const finalStartDate =
+        validStart ||
+        new Date(
+          Date.UTC(
+            new Date().getFullYear(),
+            new Date().getMonth(),
+            new Date().getDate()
+          )
+        );
+
+      // =======================================================
+      // MAN DAYS
+      // =======================================================
+      let manDaysValue = null;
+
+      if (
+        row["Estimated Days"] !== undefined &&
+        row["Estimated Days"] !== null &&
+        String(row["Estimated Days"]).trim() !== ""
+      ) {
+        manDaysValue =
+          Number(row["Estimated Days"]);
+      }
+
+      if (
+        manDaysValue === null &&
+        validStart &&
+        validEnd
+      ) {
+
+        const startDate =
+          new Date(validStart);
+
+        const endDate =
+          new Date(validEnd);
+
+        let count = 0;
+
+        const currentDate =
+          new Date(startDate);
+
+        while (
+          currentDate <= endDate
+        ) {
+
+          const day =
+            currentDate.getDay();
+
+          if (
+            day !== 0 &&
+            day !== 6
+          ) {
+            count++;
+          }
+
+          currentDate.setDate(
+            currentDate.getDate() + 1
+          );
+        }
+
+        manDaysValue = count;
+      }
+
+      // =======================================================
+      // PROJECT STAGE
+      // =======================================================
+      const projectStage =
+        String(
+          row["Project Stage"] || ""
+        ).trim() ||
+        "BRS_Discussion";
+
+      // =======================================================
+      // ON TRACK STATUS
+      // =======================================================
+      const today =
+        new Date();
+
+      today.setHours(
+        0,
+        0,
+        0,
+        0
+      );
+
+      let onTrackStatus =
+        "On Track";
+
+      if (
+        validEnd &&
+        validEnd < today
+      ) {
+        onTrackStatus =
+          "Delayed";
+      }
+
+      // =======================================================
+      // SPRINT DATES
+      // =======================================================
+      let sprintStartDate = null;
+      let sprintEndDate = null;
+
+      if (
+        projectStage ===
+        "Under_Development"
+      ) {
+
+        sprintStartDate =
+          new Date(
+            Date.UTC(
+              today.getFullYear(),
+              today.getMonth(),
+              today.getDate()
+            )
+          );
+
+        sprintEndDate = null;
+
+        if (
+          !manDaysValue &&
+          validEnd
+        ) {
+
+          const startDate =
+            new Date(
+              sprintStartDate
+            );
+
+          const endDate =
+            new Date(validEnd);
+
+          let count = 0;
+
+          const currentDate =
+            new Date(startDate);
+
+          while (
+            currentDate <= endDate
+          ) {
+
+            const day =
+              currentDate.getDay();
+
+            if (
+              day !== 0 &&
+              day !== 6
+            ) {
+              count++;
+            }
+
+            currentDate.setDate(
+              currentDate.getDate() + 1
+            );
+          }
+
+          manDaysValue = count;
+        }
+      }
+
+      // =======================================================
+      // NUMERIC VALUES
+      // =======================================================
+      const roiValue =
+        String(row["ROI"] || "").trim() !== ""
+          ? Number(row["ROI"])
+          : null;
+
+      const projectCostValue =
+        String(row["Project Cost"] || "").trim() !== ""
+          ? Number(row["Project Cost"])
+          : null;
+
+      // =======================================================
+      // CR NUMBERS
+      // =======================================================
+      const crNumbers =
+        String(
+          row["CR Numbers"] || ""
+        ).trim() || null;
+
+      // =======================================================
+      // INSERT PROJECT
+      // =======================================================
+      await connection.execute(
+        `
+        INSERT INTO projects (
+          id,
+          module_id,
+          application_name,
+          name,
+          description,
+          start_date,
+          planned_end_date,
+          manager_id,
+          priority,
+          project_stage,
+          dependency_on,
+          bsg_remarks,
+          tech_fpr_tl,
+          business_fpr_tl,
+          bsg_fpr,
+          platform,
+          cr_numbers,
+          roi,
+          brs_filename,
+          project_cost,
+          sprint_start_date,
+          sprint_end_date,
+          man_days,
+          on_track_status,
+          remarks,
+          team
+        )
+        VALUES (
+          projects_seq.NEXTVAL,
+          :moduleId,
+          :applicationName,
+          :name,
+          :description,
+          :startDate,
+          :plannedEndDate,
+          :managerId,
+          :priority,
+          :projectStage,
+          :dependencyOn,
+          :bsgRemarks,
+          :techFprTl,
+          :businessFprTl,
+          :bsgFpr,
+          :platform,
+          :crNumbers,
+          :roi,
+          :brsFilename,
+          :projectCost,
+          :sprintStartDate,
+          :sprintEndDate,
+          :manDays,
+          :onTrackStatus,
+          :remarks,
+          :team
+        )
+        `,
+        {
+          moduleId,
+          applicationName,
+          name: projectName,
+
+          description:
+            String(
+              row["Description"] || ""
+            ).trim() || null,
+
+          startDate:
+            finalStartDate,
+
+          plannedEndDate:
+            validEnd,
+
+          managerId,
+
+          priority:
+            String(
+              row["Priority"] || ""
+            ).trim() || null,
+
+          projectStage,
+
+          dependencyOn:
+            String(
+              row["Dependencies"] || ""
+            ).trim() || null,
+
+          bsgRemarks:
+            String(
+              row["BSG Remarks"] || ""
+            ).trim() || null,
+
+          techFprTl:
+            String(
+              row["Tech FPR TL"] || ""
+            ).trim() || null,
+
+          businessFprTl:
+            String(
+              row["Business FPR TL"] || ""
+            ).trim() || null,
+
+          bsgFpr:
+            String(
+              row["BSG FPR"] || ""
+            ).trim() || null,
+
+          platform:
+            String(
+              row["Platform"] || ""
+            ).trim() || null,
+
+          crNumbers,
+
+          roi:
+            roiValue,
+
+          brsFilename:
+            String(
+              row["BRS Filename"] || ""
+            ).trim() || null,
+
+          projectCost:
+            projectCostValue,
+
+          sprintStartDate,
+          sprintEndDate,
+          manDays: manDaysValue,
+          onTrackStatus,
+
+          remarks:
+            String(
+              row["Remarks"] || ""
+            ).trim() || null,
+
+          team:
+            String(
+              row["Team"] || ""
+            ).trim() || null
+        },
+        {
+          autoCommit: false
+        }
+      );
+
+      projectsCreated++;
+    }
+
+    // =========================================================
+    // 9. COMMIT
+    // =========================================================
+    await connection.commit();
+
+    // =========================================================
+    // 10. SUCCESS
+    // =========================================================
+    return res.status(200).json({
+      message:
+        "Bulk project upload completed successfully",
+
+      applicationsCreated,
+      modulesCreated,
+      projectsCreated
+    });
+
+  } catch (err) {
+
+    console.error(
+      "Bulk project upload failed:",
+      err
+    );
+
+    // =========================================================
+    // ROLLBACK EVERYTHING
+    // =========================================================
+    if (connection) {
+      try {
+        await connection.rollback();
+      } catch (rollbackErr) {
+        console.error(
+          "Rollback failed:",
+          rollbackErr
+        );
+      }
+    }
+
+    return res.status(400).json({
+      error: err.message
+    });
+
+  } finally {
+
+    if (connection) {
+      try {
+        await connection.close();
+      } catch (closeErr) {
+        console.error(
+          "Connection close failed:",
+          closeErr
+        );
+      }
+    }
+  }
+};
