@@ -974,11 +974,11 @@ if (status) {
   let dbStatus = status;
 
   if (status === "Closed") {
-    dbStatus = "Completed";
+    statusSQL = "AND UPPER(li.status) IN ('COMPLETED', 'CLOSED')";
+  } else {
+    statusSQL = `AND UPPER(li.status) = UPPER(:status)`;
+    binds.status = dbStatus;
   }
-
-  statusSQL = `AND UPPER(li.status) = UPPER(:status)`;
-  binds.status = dbStatus;
 }
 
       // -------------------------------------------------------
@@ -1017,6 +1017,8 @@ WHERE li.assigned_employee_id = :empId
         AND cw.log_date BETWEEN :startDate AND :endDate
     )
     OR li.created_at BETWEEN :startDate AND :endDate
+
+    OR li.completed_at BETWEEN :startDate AND :endDate
   )
 ORDER BY
   li.uat_eta_date NULLS LAST,

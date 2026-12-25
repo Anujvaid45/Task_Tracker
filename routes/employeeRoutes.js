@@ -795,29 +795,38 @@ if (
       let applicationIds = [];
 
       if (body.applicationName !== undefined) {
-        applicationIds = body.applicationName
-          ? body.applicationName
-              .split(",")
-              .map((id) => id.trim())
-              .filter(Boolean)
-              .map(Number)
-              .filter((id) => !isNaN(id))
+        const applicationValues = body.applicationName
+          ? body.applicationName.split(",").map((value) => value.trim()).filter(Boolean)
           : [];
+        const numericApplicationIds = applicationValues
+          .map(Number)
+          .filter((id) => Number.isInteger(id) && id > 0);
+        const applicationNames = applicationValues.filter((value) => !/^\d+$/.test(value));
+        const applicationConditions = [];
+        const applicationBinds = {};
 
-        if (applicationIds.length > 0) {
+        if (numericApplicationIds.length > 0) {
+          applicationConditions.push(`id IN (${numericApplicationIds.map((_, i) => `:id${i}`).join(",")})`);
+          numericApplicationIds.forEach((id, i) => { applicationBinds[`id${i}`] = id; });
+        }
+        if (applicationNames.length > 0) {
+          applicationConditions.push(`UPPER(name) IN (${applicationNames.map((_, i) => `:name${i}`).join(",")})`);
+          applicationNames.forEach((name, i) => { applicationBinds[`name${i}`] = name.toUpperCase(); });
+        }
+
+        if (applicationConditions.length > 0) {
           const result = await conn.execute(
-            `SELECT id, name FROM applications 
-             WHERE id IN (${applicationIds
-               .map((_, i) => `:id${i}`)
-               .join(",")})`,
-            Object.fromEntries(
-              applicationIds.map((id, i) => [`id${i}`, id])
-            ),
+            `SELECT id, name FROM applications WHERE ${applicationConditions.join(" OR ")}`,
+            applicationBinds,
             { outFormat: oracledb.OUT_FORMAT_OBJECT }
           );
 
-          const names = result.rows.map((r) => r.NAME);
-          body.applicationName = names.join(",");
+          if (result.rows.length === 0) {
+            return res.status(400).json({ error: "No valid applications were found" });
+          }
+
+          applicationIds = [...new Set(result.rows.map((row) => Number(row.ID)))];
+          body.applicationName = result.rows.map((row) => row.NAME).join(",");
         } else {
           body.applicationName = null;
         }

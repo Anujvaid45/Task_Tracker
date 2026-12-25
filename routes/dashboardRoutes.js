@@ -224,6 +224,11 @@ router.get(
 
           -- 🟠 Live issues reported this month (NEW)
           li.date_reported BETWEEN :startDate AND :endDate
+
+          OR
+
+          -- 🟣 Live issues completed this month
+          li.completed_at BETWEEN :startDate AND :endDate
         )
         ${sqlCondition}
         GROUP BY li.assigned_employee_id, li.status
