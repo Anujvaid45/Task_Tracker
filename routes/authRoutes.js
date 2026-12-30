@@ -4,9 +4,13 @@ const bcrypt = require('bcryptjs');
 const oracledb = require('oracledb');
 
 const { resolveHierarchyChain } = require("../utils/hierarchyResolver");
+const authMiddleware = require("../middleware/auth.js");
 const router = express.Router();
 
-router.post("/register", async (req, res) => {
+router.post(
+  "/register",
+  authMiddleware(["manager", "alt", "lt", "head_lt"]),
+  async (req, res) => {
   let connection;
 
   try {
@@ -23,12 +27,7 @@ router.post("/register", async (req, res) => {
       secret,
     } = req.body;
 
-    // 🔒 1️⃣ Security check
-    if (secret !== process.env.NEW_REGISTER_SECRET) {
-      return res.status(403).json({ error: "Unauthorized access" });
-    }
-
-    // 🔍 2️⃣ Validation
+    // 🔍 1️⃣ Validation
     if (!employeeId || !name || !email || !password || !role) {
       return res.status(400).json({ error: "Missing required fields" });
     }
@@ -41,7 +40,7 @@ router.post("/register", async (req, res) => {
 
     connection = await oracledb.getConnection();
 
-    // 🛑 3️⃣ Duplicate check
+    // 🛑 2️⃣ Duplicate check
     const existing = await connection.execute(
       `SELECT 1 FROM employees WHERE employee_id = :employeeId`,
       { employeeId },
@@ -52,17 +51,17 @@ router.post("/register", async (req, res) => {
       return res.status(400).json({ error: "Employee ID already exists" });
     }
 
-    // 🔑 4️⃣ Hash password
+    // 🔑 3️⃣ Hash password
     const hashedPassword = await bcrypt.hash(password, 10);
 
-    // 🧩 5️⃣ Resolve hierarchy
+    // 🧩 4️⃣ Resolve hierarchy
     let hierarchy = {};
     if (reportingManager) {
       hierarchy = await resolveHierarchyChain(connection, reportingManager);
     }
 
     // ---------------------------------------------------------
-    // 🔹 6️⃣ Handle MULTIPLE Applications
+    // 🔹 5️⃣ Handle MULTIPLE Applications
     // ---------------------------------------------------------
     let applicationIds = [];
 
@@ -108,7 +107,7 @@ router.post("/register", async (req, res) => {
     }
 
     // ---------------------------------------------------------
-    // 🔹 7️⃣ Insert Employee
+    // 🔹 6️⃣ Insert Employee
     // ---------------------------------------------------------
     const normalizedApplicationName = applicationName
       ? applicationName
@@ -148,7 +147,7 @@ router.post("/register", async (req, res) => {
     );
 
     // ---------------------------------------------------------
-    // 🔹 8️⃣ Get inserted employee PK
+    // 🔹 7️⃣ Get inserted employee PK
     // ---------------------------------------------------------
     const empResult = await connection.execute(
       `SELECT id FROM employees WHERE employee_id = :employeeId`,
@@ -159,7 +158,7 @@ router.post("/register", async (req, res) => {
     const empId = empResult.rows[0].ID;
 
     // ---------------------------------------------------------
-    // 🔹 9️⃣ Insert into employee_applications (NO DUPLICATES)
+    // 🔹 8️⃣ Insert into employee_applications (NO DUPLICATES)
     // ---------------------------------------------------------
     for (const appId of applicationIds) {
       await connection.execute(
@@ -176,7 +175,7 @@ router.post("/register", async (req, res) => {
     }
 
     // ---------------------------------------------------------
-    // 🔹 🔟 Commit transaction
+    // 🔹 9️⃣ Commit transaction
     // ---------------------------------------------------------
     await connection.commit();
 
@@ -199,7 +198,8 @@ router.post("/register", async (req, res) => {
   } finally {
     if (connection) await connection.close();
   }
-});
+  }
+);
 
 
 

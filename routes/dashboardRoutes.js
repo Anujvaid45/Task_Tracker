@@ -7,6 +7,17 @@ const { buildVisibilityOracle } = require("../utils/visibilityOracle");
 const { ROLE } = require("../utils/roles");
 const { safeRoute } = require("../utils/dbWrapper");
 
+// Oracle allows at most 1,000 expressions in an IN clause. Dashboard data can
+// exceed that, so execute dynamic ID filters in safe batches.
+const ORACLE_IN_CHUNK_SIZE = 900;
+function chunkIds(ids) {
+  const chunks = [];
+  for (let i = 0; i < ids.length; i += ORACLE_IN_CHUNK_SIZE) {
+    chunks.push(ids.slice(i, i + ORACLE_IN_CHUNK_SIZE));
+  }
+  return chunks;
+}
+
 // ------------------ ATTENDANCE SUMMARY ------------------
 router.get("/attendance", authMiddleware(["admin", "manager"]), async (req, res) => {
   let connection;
@@ -368,6 +379,7 @@ LEFT JOIN component_worklogs cw
       let taskLogMap = {};
 
       if (taskIds.length) {
+        for (const taskIdChunk of chunkIds(taskIds)) {
         const taskLogSQL = `
           SELECT 
             tc.task_id,
@@ -383,26 +395,27 @@ LEFT JOIN component_worklogs cw
           FROM component_worklogs cw
           JOIN task_components tc
             ON cw.task_component_id = tc.task_component_id
-          WHERE tc.task_id IN (${taskIds.map((_, i) => `:tid${i}`).join(",")})
+          WHERE tc.task_id IN (${taskIdChunk.map((_, i) => `:tid${i}`).join(",")})
           GROUP BY tc.task_id, cw.employee_id
         `;
 
         const taskLogBinds = {
           startDate,
           endDate,
-          ...taskIds.reduce((a, id, i) => ({ ...a, [`tid${i}`]: id }), {}),
+          ...taskIdChunk.reduce((a, id, i) => ({ ...a, [`tid${i}`]: id }), {}),
         };
 
         const logs = await connection.execute(taskLogSQL, taskLogBinds, {
           outFormat: oracledb.OUT_FORMAT_OBJECT,
         });
 
-        taskLogMap = Object.fromEntries(
-          logs.rows.map(r => [
-            `${r.TASK_ID}_${r.EMPLOYEE_ID}`,
-            { month: r.MONTH_LOGGED || 0, total: r.TOTAL_LOGGED || 0 },
-          ])
-        );
+        for (const r of logs.rows || []) {
+          taskLogMap[`${r.TASK_ID}_${r.EMPLOYEE_ID}`] = {
+            month: r.MONTH_LOGGED || 0,
+            total: r.TOTAL_LOGGED || 0,
+          };
+        }
+        }
       }
 
       // =======================================================
@@ -454,6 +467,7 @@ LEFT JOIN component_worklogs cw
       let issueLogMap = {};
 
       if (issueIds.length) {
+        for (const issueIdChunk of chunkIds(issueIds)) {
         const issueLogSQL = `
           SELECT
             lic.live_issue_id,
@@ -469,26 +483,27 @@ LEFT JOIN component_worklogs cw
           FROM component_worklogs cw
           JOIN live_issue_components lic
             ON cw.task_component_id = lic.live_issue_component_id
-          WHERE lic.live_issue_id IN (${issueIds.map((_, i) => `:lid${i}`).join(",")})
+          WHERE lic.live_issue_id IN (${issueIdChunk.map((_, i) => `:lid${i}`).join(",")})
           GROUP BY lic.live_issue_id, cw.employee_id
         `;
 
         const issueLogBinds = {
           startDate,
           endDate,
-          ...issueIds.reduce((a, id, i) => ({ ...a, [`lid${i}`]: id }), {}),
+          ...issueIdChunk.reduce((a, id, i) => ({ ...a, [`lid${i}`]: id }), {}),
         };
 
         const logs = await connection.execute(issueLogSQL, issueLogBinds, {
           outFormat: oracledb.OUT_FORMAT_OBJECT,
         });
 
-        issueLogMap = Object.fromEntries(
-          logs.rows.map(r => [
-            `${r.LIVE_ISSUE_ID}_${r.EMPLOYEE_ID}`,
-            { month: r.MONTH_LOGGED || 0, total: r.TOTAL_LOGGED || 0 },
-          ])
-        );
+        for (const r of logs.rows || []) {
+          issueLogMap[`${r.LIVE_ISSUE_ID}_${r.EMPLOYEE_ID}`] = {
+            month: r.MONTH_LOGGED || 0,
+            total: r.TOTAL_LOGGED || 0,
+          };
+        }
+        }
       }
 
       // =======================================================
@@ -561,18 +576,20 @@ workloadMap[key].overdue += overdue;
       // =======================================================
       const empIds = [...new Set(final.map(r => r.e_id))];
 
-      const employees = empIds.length
-        ? await connection.execute(
-            `SELECT id, name, skills FROM employees WHERE id IN (${empIds
-              .map((_, i) => `:e${i}`)
-              .join(",")})`,
-            empIds.reduce((a, v, i) => ({ ...a, [`e${i}`]: v }), {}),
-            { outFormat: oracledb.OUT_FORMAT_OBJECT }
-          )
-        : { rows: [] };
+      const employeeRows = [];
+      for (const empIdChunk of chunkIds(empIds)) {
+        const employees = await connection.execute(
+          `SELECT id, name, skills FROM employees WHERE id IN (${empIdChunk
+            .map((_, i) => `:e${i}`)
+            .join(",")})`,
+          empIdChunk.reduce((a, v, i) => ({ ...a, [`e${i}`]: v }), {}),
+          { outFormat: oracledb.OUT_FORMAT_OBJECT }
+        );
+        employeeRows.push(...(employees.rows || []));
+      }
 
       const empMap = Object.fromEntries(
-        employees.rows.map(e => [e.ID, e])
+        employeeRows.map(e => [e.ID, e])
       );
 
       // =======================================================
@@ -581,31 +598,35 @@ workloadMap[key].overdue += overdue;
 const moduleIds = [...new Set(final.map(r => r.module_id).filter(Boolean))];
 const projectIds = [...new Set(final.map(r => r.project_id).filter(Boolean))];
 // ---- Fetch modules
-const modules = moduleIds.length
-  ? await connection.execute(
-      `SELECT id, name FROM modules
-       WHERE id IN (${moduleIds.map((_, i) => `:m${i}`).join(",")})`,
-      moduleIds.reduce((a, v, i) => ({ ...a, [`m${i}`]: v }), {}),
-      { outFormat: oracledb.OUT_FORMAT_OBJECT }
-    )
-  : { rows: [] };
+const moduleRows = [];
+for (const moduleIdChunk of chunkIds(moduleIds)) {
+  const modules = await connection.execute(
+    `SELECT id, name FROM modules
+     WHERE id IN (${moduleIdChunk.map((_, i) => `:m${i}`).join(",")})`,
+    moduleIdChunk.reduce((a, v, i) => ({ ...a, [`m${i}`]: v }), {}),
+    { outFormat: oracledb.OUT_FORMAT_OBJECT }
+  );
+  moduleRows.push(...(modules.rows || []));
+}
 
 const moduleMap = Object.fromEntries(
-  modules.rows.map(m => [m.ID, m.NAME])
+  moduleRows.map(m => [m.ID, m.NAME])
 );
 
 // ---- Fetch projects
-const projects = projectIds.length
-  ? await connection.execute(
-      `SELECT id, name FROM projects
-       WHERE id IN (${projectIds.map((_, i) => `:p${i}`).join(",")})`,
-      projectIds.reduce((a, v, i) => ({ ...a, [`p${i}`]: v }), {}),
-      { outFormat: oracledb.OUT_FORMAT_OBJECT }
-    )
-  : { rows: [] };
+const projectRows = [];
+for (const projectIdChunk of chunkIds(projectIds)) {
+  const projects = await connection.execute(
+    `SELECT id, name FROM projects
+     WHERE id IN (${projectIdChunk.map((_, i) => `:p${i}`).join(",")})`,
+    projectIdChunk.reduce((a, v, i) => ({ ...a, [`p${i}`]: v }), {}),
+    { outFormat: oracledb.OUT_FORMAT_OBJECT }
+  );
+  projectRows.push(...(projects.rows || []));
+}
 
 const projectMap = Object.fromEntries(
-  projects.rows.map(p => [p.ID, p.NAME])
+  projectRows.map(p => [p.ID, p.NAME])
 );
 
 

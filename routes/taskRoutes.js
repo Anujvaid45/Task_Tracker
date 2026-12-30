@@ -44,6 +44,17 @@ function formatHoursToHHMM(hours) {
   return `${h}h ${m}m`;
 }
 
+// Oracle allows at most 1,000 expressions in an IN clause. Keep a margin so
+// dynamically generated bind lists remain valid for large task responses.
+const ORACLE_IN_CHUNK_SIZE = 900;
+function chunkIds(ids) {
+  const chunks = [];
+  for (let i = 0; i < ids.length; i += ORACLE_IN_CHUNK_SIZE) {
+    chunks.push(ids.slice(i, i + ORACLE_IN_CHUNK_SIZE));
+  }
+  return chunks;
+}
+
 // Calculate workload
 async function calculateWorkload(components = [], connection) {
   // 1️⃣ Fetch all mappings
@@ -980,6 +991,8 @@ router.get(
         return res.json([]);
       }
 
+      let components = [];
+      for (const taskIdChunk of chunkIds(taskIds)) {
 const compQuery = `
   SELECT
     c.TASK_COMPONENT_ID,
@@ -1007,11 +1020,11 @@ const compQuery = `
     ) AS LOGGED_HOURS
 
   FROM TASK_COMPONENTS c
-  WHERE c.TASK_ID IN (${taskIds.map((_, i) => `:tid${i}`).join(",")})
+  WHERE c.TASK_ID IN (${taskIdChunk.map((_, i) => `:tid${i}`).join(",")})
 `;
 
 
-      const compBinds = taskIds.reduce(
+      const compBinds = taskIdChunk.reduce(
         (acc, id, i) => ({ ...acc, [`tid${i}`]: id }),
         {}
       );
@@ -1026,7 +1039,8 @@ const compQuery = `
         outFormat: oracledb.OUT_FORMAT_OBJECT,
       });
 
-      const components = compResult.rows || [];
+        components.push(...(compResult.rows || []));
+      }
 
       // -------------------------------------------------------------------------
       // STEP 9️⃣ — Fetch worklogs safely
@@ -1035,6 +1049,8 @@ const compQuery = `
         return res.json([]);
       }
 
+      let worklogs = [];
+      for (const taskIdChunk of chunkIds(taskIds)) {
       const worklogsQuery = `
         SELECT
           wl.TASK_COMPONENT_ID,
@@ -1045,13 +1061,13 @@ const compQuery = `
         WHERE wl.TASK_COMPONENT_ID IN (
           SELECT TASK_COMPONENT_ID 
           FROM TASK_COMPONENTS 
-          WHERE TASK_ID IN (${taskIds.map((_, i) => `:tid${i}`).join(",")})
+          WHERE TASK_ID IN (${taskIdChunk.map((_, i) => `:tid${i}`).join(",")})
         )
         ${month && year ? "AND wl.LOG_DATE BETWEEN :startDate AND :endDate" : ""}
         ORDER BY wl.TASK_COMPONENT_ID, wl.LOG_DATE DESC
       `;
 
-      const worklogsBinds = taskIds.reduce(
+      const worklogsBinds = taskIdChunk.reduce(
         (acc, id, i) => ({ ...acc, [`tid${i}`]: id }),
         {}
       );
@@ -1066,7 +1082,8 @@ const compQuery = `
         outFormat: oracledb.OUT_FORMAT_OBJECT,
       });
 
-      const worklogs = worklogsResult.rows || [];
+        worklogs.push(...(worklogsResult.rows || []));
+      }
 
       // -------------------------------------------------------------------------
       // STEP 🔟 — Attach components & worklogs
